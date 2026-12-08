@@ -23,6 +23,20 @@ This repository provides a reproducible Python implementation of:
 - `tests/test_r001_comprehensive.py`, `tests/test_seed.py` — Full unit test suite (17 tests).
 - `results/` — Pre-computed raw CSV datasets supporting every table and figure in the manuscript.
 
+## Manuscript Figure & Table Reproducibility Mapping
+
+| Manuscript item | Description | Data file(s) | Data script | Figure / test script |
+|---|---|---|---|---|
+| **Figure 1** | Stability phase diagram ($n_0^{\mathrm{ana}}$ vs.\ $n_0^{\mathrm{code}}$ and $n_*^{\mathrm{ana}}/R$) | Computed analytically | — | `src/plot_figs_1_2.py` |
+| **Figure 2** | Propagator norm tightness & nonhomogeneous amplification ($R=1000$) | `results/r002_propagator_curves.csv`, `results/r001_sharpness.csv` | `src/run_r002_figure_data.py`, `src/run_r001_benchmark.py` | `src/plot_figs_1_2.py` |
+| **Table 1** | Homogeneous & nonhomogeneous bound sharpness ($R=1000$, 63-case study) | `results/r001_sharpness.csv` | `src/run_r001_benchmark.py` | — |
+| **Table 2** | 84-case hybrid benchmark (accuracy, Phase 2 size, $\kappa_2$, runtime) | `results/r001_hybrid_grid.csv` | `src/run_r001_benchmark.py` | — |
+| **Figure 3** | Transition-window speedup, Phase 2 $\kappa_2$, and 84-case max weight error | `results/r001_hybrid_grid.csv` | `src/run_r001_benchmark.py` | `src/plot_figs_3_4.py` |
+| **Table 3** | Phase 2 spectral-resonance stress test ($R\approx 893.8644$, $L=3456$) | `results/r003_resonance_audit.csv` | `src/run_r003_audit_checks.py` | `tests/test_r001_comprehensive.py` |
+| **Figure 4(a)** | Small-modulus error sweep ($|z|\in[1,2.5]$, $L=24$) | `results/r002_small_z_sweep.csv` | `src/run_r002_figure_data.py` | `src/plot_figs_3_4.py` |
+| **Figure 4(b)** | End-to-end FCC quadrature ($f_{\mathrm{osc}}$, $z=-0.1+5000\mathrm{i}$) | `results/r002_quadrature_convergence.csv`, `results/r001_quadrature_and_edges.csv` | `src/run_r002_figure_data.py`, `src/run_r001_benchmark.py` | `src/plot_figs_3_4.py` |
+| **Sec. 5 refs** | High-precision reference cross-checks (35 moments & $R=10^4$ convergence) | `results/r003_ref_independence.csv`, `results/r003_r10000_ref_convergence.csv` | `src/run_r003_audit_checks.py` | `tests/test_r001_comprehensive.py` |
+
 ## Requirements & Quick Reproduction
 
 Tested with Python 3.11, NumPy, SciPy, mpmath, and Matplotlib:
