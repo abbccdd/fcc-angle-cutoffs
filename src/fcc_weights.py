@@ -41,46 +41,52 @@ def thomas_solve_with_cond_probe(
     b_mod = np.array(diag, dtype=complex, copy=True)
     d_mod = np.array(rhs, dtype=complex, copy=True)
     m_fac = np.empty(max(0, n - 1), dtype=complex) if probe_cond else None
-    for i in range(1, n):
-        if b_mod[i - 1] == 0.0:
+    try:
+        for i in range(1, n):
+            if b_mod[i - 1] == 0.0 or not np.isfinite(b_mod[i - 1]):
+                return np.full(n, np.nan + 0.0j, dtype=complex), math.inf
+            m = sub[i - 1] / b_mod[i - 1]
+            if probe_cond:
+                m_fac[i - 1] = m
+            b_mod[i] -= m * sup[i - 1]
+            d_mod[i] -= m * d_mod[i - 1]
+        if b_mod[n - 1] == 0.0 or not np.isfinite(b_mod[n - 1]):
             return np.full(n, np.nan + 0.0j, dtype=complex), math.inf
-        m = sub[i - 1] / b_mod[i - 1]
-        if probe_cond:
-            m_fac[i - 1] = m
-        b_mod[i] -= m * sup[i - 1]
-        d_mod[i] -= m * d_mod[i - 1]
-    if b_mod[n - 1] == 0.0 or not np.isfinite(b_mod[n - 1]):
+        x = np.empty(n, dtype=complex)
+        x[n - 1] = d_mod[n - 1] / b_mod[n - 1]
+        for i in range(n - 2, -1, -1):
+            x[i] = (d_mod[i] - sup[i] * x[i + 1]) / b_mod[i]
+    except (ZeroDivisionError, FloatingPointError, OverflowError):
         return np.full(n, np.nan + 0.0j, dtype=complex), math.inf
-    x = np.empty(n, dtype=complex)
-    x[n - 1] = d_mod[n - 1] / b_mod[n - 1]
-    for i in range(n - 2, -1, -1):
-        x[i] = (d_mod[i] - sup[i] * x[i + 1]) / b_mod[i]
-
-    if not probe_cond:
-        return x, float("nan")
 
     if not np.all(np.isfinite(x)):
         return x, math.inf
 
-    # O(M) inverse-iteration probe starting from e_1 (resonances localize near the turning-point left boundary)
+    if not probe_cond:
+        return x, float("nan")
+
+    # O(M) heuristic inverse-iteration probe starting from e_1
     v = np.zeros(n, dtype=complex)
     v[0] = 1.0
     inv_norm_est = 1.0
     w = np.empty(n, dtype=complex)
-    for _ in range(n_iter):
-        y = v.copy()
-        for i in range(1, n):
-            y[i] -= m_fac[i - 1] * y[i - 1]
-        w[n - 1] = y[n - 1] / b_mod[n - 1]
-        for i in range(n - 2, -1, -1):
-            w[i] = (y[i] - sup[i] * w[i + 1]) / b_mod[i]
-        nrm = float(np.linalg.norm(w))
-        if not math.isfinite(nrm):
-            return x, math.inf
-        inv_norm_est = nrm
-        if nrm == 0.0:
-            break
-        v = w / nrm
+    try:
+        for _ in range(n_iter):
+            y = v.copy()
+            for i in range(1, n):
+                y[i] -= m_fac[i - 1] * y[i - 1]
+            w[n - 1] = y[n - 1] / b_mod[n - 1]
+            for i in range(n - 2, -1, -1):
+                w[i] = (y[i] - sup[i] * w[i + 1]) / b_mod[i]
+            nrm = float(np.linalg.norm(w))
+            if not math.isfinite(nrm):
+                return x, math.inf
+            inv_norm_est = nrm
+            if nrm == 0.0:
+                break
+            v = w / nrm
+    except (ZeroDivisionError, FloatingPointError, OverflowError):
+        return x, math.inf
     return x, float(inv_norm_est)
 
 
@@ -245,7 +251,7 @@ def _solve_phase2_banded(
         return int(msize), float(cond2), math.inf, np.full(keep, np.nan + 0.0j, dtype=complex), False
     try:
         aux = solve_banded((1, 1), ab, rhs, overwrite_ab=True, overwrite_b=False, check_finite=False)
-    except np.linalg.LinAlgError:
+    except (np.linalg.LinAlgError, ValueError):
         return int(msize), float(cond2), math.inf, np.full(keep, np.nan + 0.0j, dtype=complex), False
 
     if not np.all(np.isfinite(aux)):
@@ -344,6 +350,36 @@ def compute_weights_dominguez(
     return w_out, rho_out, info
 
 
+def _compute_small_z_moments(L: int, z: complex, m_exp: int = 32) -> Tuple[np.ndarray, np.ndarray]:
+    """Division-free Chebyshev expansion of exp(z*s) for |z| < 1, avoiding O(u/|z|) cancellation
+    in omega_k = gamma_k - (k/z)*rho_{k-1} for odd k as z -> 0.
+    """
+    z = complex(z)
+    # Chebyshev coefficients a_0..a_{m_exp} of exp(z*(1 + cos(theta))) on [-1, 1]
+    theta = np.arange(m_exp + 1, dtype=float) * (math.pi / m_exp)
+    vals = np.exp(z * (1.0 + np.cos(theta)))
+    a = idct_type1(vals)
+    a[0] *= 0.5
+    a[-1] *= 0.5
+    # Classical Clenshaw-Curtis moments w0[j] = int_0^2 T_j(s-1) ds = 2/(1-j^2) (j even), 0 (j odd)
+    j_max = L + m_exp
+    w0 = np.zeros(j_max + 1, dtype=float)
+    evens = np.arange(0, j_max + 1, 2, dtype=float)
+    w0[0::2] = 2.0 / (1.0 - evens * evens)
+    # T_k T_m = 0.5 * (T_{k+m} + T_{|k-m|})
+    ks = np.arange(L + 1, dtype=int)[:, None]
+    ms = np.arange(m_exp + 1, dtype=int)[None, :]
+    w_out = 0.5 * ((w0[ks + ms] + w0[np.abs(ks - ms)]) @ a)
+    # Exact identity U_n(x) - U_{n-2}(x) = 2 T_n(x) -> rho_n = rho_{n-2} + 2*omega_n (no division by z)
+    rho_out = np.zeros(L + 1, dtype=complex)
+    rho_out[0] = w_out[0]
+    if L >= 1:
+        rho_out[1] = 2.0 * w_out[1]
+    for n in range(2, L + 1):
+        rho_out[n] = rho_out[n - 2] + 2.0 * w_out[n]
+    return w_out, rho_out
+
+
 def compute_weights_angle_hybrid(
     L: int,
     z: complex,
@@ -355,18 +391,41 @@ def compute_weights_angle_hybrid(
     c_max: float = 0.98,
     inherit_imag_cutoff: bool = True,
     cond_tol: float = 1e4,
+    small_z_tol: float = 1.0,
     compute_cond: bool = False,
     taylor_tol: float = 0.05,
     u: float = IEEE754_UNIT_ROUNDOFF,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Union[int, float, bool, str]]]:
-    """Angle-dependent hybrid FCC moment solver with purely-imaginary cutoff inheritance and
-    weak-decay Phase 2 spectral-resonance safeguard.
+    """Angle-dependent hybrid FCC moment solver (Algorithm 1) for |z| >= 1, with division-free
+    Chebyshev evaluation for |z| < small_z_tol (default 1.0) and deterministic Phase 2 fallback.
     """
     z = complex(z)
-    if z == 0 or z.real > 0:
-        raise ValueError(f"Requires Re(z) <= 0, z != 0; got z={z}")
+    if z.real > 0:
+        raise ValueError(f"Requires Re(z) <= 0; got z={z}")
     t0 = time.perf_counter()
     r = abs(z)
+    if r == 0.0 or r < small_z_tol:
+        w_out, rho_out = _compute_small_z_moments(L, z)
+        dt = time.perf_counter() - t0
+        return w_out, rho_out, {
+            "cutoff_mode": "small_z_chebyshev",
+            "status": "ok",
+            "init_exceeded_tau": False,
+            "n0_used": 0,
+            "phase1_steps": 0,
+            "phase2_used": False,
+            "phase2_size": 0,
+            "phase3_size": 0,
+            "cond2_M": 1.0,
+            "phase2_cond_est": float("nan"),
+            "phase2_fallback": "none",
+            "certified_p1_err": 0.0,
+            "t_cutoff_sec": 0.0,
+            "t_phase1_sec": float(dt),
+            "t_phase23_sec": 0.0,
+            "t_total_sec": float(dt),
+        }
+
     sigma = -z.real
     abs_eta = abs(z.imag)
 
@@ -376,9 +435,8 @@ def compute_weights_angle_hybrid(
     gamma2 = 1.0 / z
 
     cert_err = 0.0
+    init_exceeded_tau = False
     if sigma == 0.0 and inherit_imag_cutoff:
-        # Inherit Dominguez's purely imaginary cutoff n0 = ceil(R) + 1 to guarantee
-        # strict diagonal dominance (and nonsingularity) of Phase 2 whenever L > n0.
         n0_val = math.ceil(r) + 1
         t_cut = time.perf_counter() - t0
         t1 = time.perf_counter()
@@ -394,33 +452,35 @@ def compute_weights_angle_hybrid(
         last_er = eps1
         cert_err = max(eps0, eps1)
         n0_used = 1
-
-        for j in range(2, L + 1):
-            t_c0 = time.perf_counter()
-            _, _, _, aj, bj = decomposed_parameters(z, j)
-            if abs(bj) >= 1.0:
+        if cert_err > tau:
+            init_exceeded_tau = True
+        else:
+            for j in range(2, L + 1):
+                t_c0 = time.perf_counter()
+                _, _, _, aj, bj = decomposed_parameters(z, j)
+                if abs(bj) >= 1.0:
+                    t_cut += time.perf_counter() - t_c0
+                    break
+                psi_j = math.asinh(aj / math.sqrt((1.0 - bj) * (1.0 + bj)))
+                ep = math.exp(psi_j)
+                cand = rho[j - 2] - (2.0 * j / z) * rho[j - 1] + 2.0 * gamma + ((-1) ** (j + 1)) * 2.0 * gamma2
+                eps_j = local_fp_step_bound(z, j, abs(rho[j - 2]), abs(rho[j - 1]), u=u)
+                er_j = (ep / math.sqrt(1.0 - abs(bj))) * beta_hat + eps_j
+                ew_j = omega_error_from_rho_bound(z, j, last_er, abs(rho[j - 1]), u=u)
+                step_bound = max(er_j, ew_j)
+                thresh = tau if strict_tau else max(tau, gamma_cap * (j + 1.0) * eps_j)
                 t_cut += time.perf_counter() - t_c0
-                break
-            psi_j = math.asinh(aj / math.sqrt((1.0 - bj) * (1.0 + bj)))
-            ep = math.exp(psi_j)
-            cand = rho[j - 2] - (2.0 * j / z) * rho[j - 1] + 2.0 * gamma + ((-1) ** (j + 1)) * 2.0 * gamma2
-            eps_j = local_fp_step_bound(z, j, abs(rho[j - 2]), abs(rho[j - 1]), u=u)
-            er_j = (ep / math.sqrt(1.0 - abs(bj))) * beta_hat + eps_j
-            ew_j = omega_error_from_rho_bound(z, j, last_er, abs(rho[j - 1]), u=u)
-            step_bound = max(er_j, ew_j)
-            thresh = tau if strict_tau else max(tau, gamma_cap * (j + 1.0) * eps_j)
-            t_cut += time.perf_counter() - t_c0
-            if step_bound > thresh:
-                break
-            rho[j] = cand
-            n0_used = j
-            last_er = er_j
-            cert_err = max(cert_err, step_bound)
-            _, _, _, _, bjp1 = decomposed_parameters(z, j + 1)
-            if abs(bjp1) >= 1.0 and j < L:
-                break
-            if j < L:
-                beta_hat = ep * beta_hat + eps_j / math.sqrt(1.0 + abs(bjp1))
+                if step_bound > thresh:
+                    break
+                rho[j] = cand
+                n0_used = j
+                last_er = er_j
+                cert_err = max(cert_err, step_bound)
+                _, _, _, _, bjp1 = decomposed_parameters(z, j + 1)
+                if abs(bjp1) >= 1.0 and j < L:
+                    break
+                if j < L:
+                    beta_hat = ep * beta_hat + eps_j / math.sqrt(1.0 + abs(bjp1))
         t_p1 = (time.perf_counter() - t1) - t_cut
     else:
         if cutoff_mode == "analytic":
@@ -443,101 +503,133 @@ def compute_weights_angle_hybrid(
     t2 = time.perf_counter()
     p2_used = L > n0_used
     p2_size, p3_size, cond2 = (0, 0, 1.0)
-    cond_est = 1.0
+    cond_est = float("nan")
     fallback_mode = "none"
+    status = "ok"
+
     if p2_used:
         rho_max, n_max, p3_size = compute_rho_max(z, L)
-        # Near-resonance can occur only if n0_used < ceil(|eta|)+1 and worst-case damping bound > cond_tol
-        need_probe = (
+        probe_triggered = (
             cond_tol > 0.0
             and sigma > 0.0
             and n0_used < math.ceil(abs_eta) + 1
             and (1.0 + r / (n0_used + 2.0)) * (r / sigma) > cond_tol
         )
         p2_size, cond2, inv_est, tail_rho = _solve_phase2_once(
-            L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond, probe_cond=need_probe
+            L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond, probe_cond=probe_triggered
         )
-        # 3-step O(M) inverse-iteration probe is strictly a heuristic condition estimate
-        cond_est = (1.0 + r / (n0_used + 2.0)) * inv_est if need_probe else float("nan")
+        cond_est = (1.0 + r / (n0_used + 2.0)) * inv_est if probe_triggered else float("nan")
+        solve_finite = bool(np.all(np.isfinite(tail_rho)))
         trigger_fallback = (
-            need_probe and (not math.isfinite(cond_est) or cond_est > cond_tol)
-        ) or (cond_tol > 0.0 and not np.all(np.isfinite(tail_rho)))
+            (probe_triggered and (not math.isfinite(cond_est) or cond_est > cond_tol))
+            or (not solve_finite)
+        )
+
         if trigger_fallback:
-            # Fallback (a): inside weak-decay cone, advance to strictly diagonally dominant boundary ceil(R)+1
-            if abs_eta > 0.0 and (sigma * r * r) / (abs_eta * abs_eta) <= lambda_exp:
+            n0_orig = n0_used
+            resolved = False
+            in_weak_cone = (abs_eta > 0.0) and (sigma * r * r <= lambda_exp * abs_eta * abs_eta)
+
+            # Fallback (a): inside weak-decay cone, advance to strictly diagonally dominant ceil(R)+1
+            if in_weak_cone:
                 n0_new = min(L, math.ceil(r) + 1)
-                for j in range(n0_used + 1, n0_new + 1):
+                for j in range(n0_orig + 1, n0_new + 1):
                     rho[j] = rho[j - 2] - (2.0 * j / z) * rho[j - 1] + 2.0 * gamma + ((-1) ** (j + 1)) * 2.0 * gamma2
-                n0_used = n0_new
-                fallback_mode = "advance_to_imag_cutoff"
-                if L > n0_used:
-                    p2_size, cond2, inv_est, tail_rho = _solve_phase2_once(
-                        L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond, probe_cond=True
-                    )
-                    cond_est = (1.0 + r / (n0_used + 2.0)) * inv_est
-                    rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
-                else:
-                    p2_used = False
-                    p2_size, cond2, cond_est = (0, 1.0, 1.0)
-            else:
-                # Fallback (b): outside weak-decay cone, shift n0 by -1 (or -2) via Cauchy interlacing
-                n0_orig = n0_used
-                best = (cond_est, n0_used, p2_size, cond2, tail_rho)
+                if np.all(np.isfinite(rho[n0_orig + 1 : n0_new + 1])):
+                    n0_used = n0_new
+                    if L > n0_used:
+                        ms_a, c2_a, inv_a, tail_a = _solve_phase2_once(
+                            L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond, probe_cond=True
+                        )
+                        ce_a = (1.0 + r / (n0_used + 2.0)) * inv_a
+                        adv_ok = bool(
+                            np.all(np.isfinite(tail_a))
+                            and math.isfinite(ce_a)
+                            and (len(tail_a) == 0 or float(np.max(np.abs(tail_a))) <= 10.0 * math.pi)
+                        )
+                        if adv_ok:
+                            p2_size, cond2, cond_est, tail_rho = ms_a, c2_a, ce_a, tail_a
+                            fallback_mode = "advance_to_imag_cutoff"
+                            rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
+                            resolved = True
+                    else:
+                        p2_used = False
+                        p2_size, cond2, cond_est = (0, 1.0, float("nan"))
+                        fallback_mode = "advance_to_imag_cutoff"
+                        resolved = True
+                if not resolved:
+                    n0_used = n0_orig
+
+            # Fallback (b): heuristic shift candidates in {n0-1, n0-2} intersect [1, L-1]
+            if not resolved and not in_weak_cone:
+                best = (cond_est, n0_orig, p2_size, cond2, tail_rho)
                 for dn in (1, 2):
                     n0_cand = n0_orig - dn
-                    if n0_cand < 2:
-                        break
+                    if not (1 <= n0_cand < L):
+                        continue
                     ms_c, c2_c, inv_c, tail_c = _solve_phase2_once(
                         L, z, n0_cand, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond, probe_cond=True
                     )
                     ce_c = (1.0 + r / (n0_cand + 2.0)) * inv_c
-                    if math.isfinite(ce_c) and (not math.isfinite(best[0]) or ce_c < best[0]):
+                    if np.all(np.isfinite(tail_c)) and math.isfinite(ce_c) and (not math.isfinite(best[0]) or ce_c < best[0]):
                         best = (ce_c, n0_cand, ms_c, c2_c, tail_c)
-                    if math.isfinite(ce_c) and ce_c <= cond_tol and np.all(np.isfinite(tail_c)):
+                    if np.all(np.isfinite(tail_c)) and math.isfinite(ce_c) and (cond_tol <= 0.0 or ce_c <= cond_tol):
                         break
                 cond_est, n0_used, p2_size, cond2, tail_rho = best
-                if math.isfinite(cond_est) and cond_est <= cond_tol and np.all(np.isfinite(tail_rho)):
+                if np.all(np.isfinite(tail_rho)) and math.isfinite(cond_est) and (cond_tol <= 0.0 or cond_est <= cond_tol):
                     fallback_mode = "cauchy_shift"
                     rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
-                else:
-                    # Fallback (c1): deterministic O(M) pivoted banded re-solve of best-conditioned candidate
-                    p2_size, cond2, _, tail_b, ok_b = _solve_phase2_banded(
+                    resolved = True
+
+            # Fallback (c1): deterministic O(M) partially pivoted banded solve of best candidate
+            if not resolved:
+                p2_size, cond2, _, tail_b, ok_b = _solve_phase2_banded(
+                    L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond
+                )
+                if ok_b:
+                    tail_rho = tail_b
+                    fallback_mode = "pivoted_banded_fallback"
+                    rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
+                    resolved = True
+
+            # Fallback (c2): Dominguez baseline cutoff ('paper') with partially pivoted banded solve
+            if not resolved:
+                n0_dom = min(L, dominguez_baseline_cutoff(z, variant="paper"))
+                if n0_dom > n0_orig:
+                    for j in range(n0_orig + 1, n0_dom + 1):
+                        rho[j] = (
+                            rho[j - 2]
+                            - (2.0 * j / z) * rho[j - 1]
+                            + 2.0 * gamma
+                            + ((-1) ** (j + 1)) * 2.0 * gamma2
+                        )
+                n0_used = n0_dom
+                fallback_mode = "dominguez_pivoted_fallback"
+                if L > n0_used:
+                    p2_size, cond2, _, tail_rho, ok_dom = _solve_phase2_banded(
                         L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond
                     )
-                    if ok_b:
-                        tail_rho = tail_b
-                        fallback_mode = "pivoted_banded_fallback"
-                        rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
-                    else:
-                        # Fallback (c2): Dominguez baseline cutoff ('paper') solved with pivoted solve_banded
-                        n0_dom = min(L, dominguez_baseline_cutoff(z, variant="paper"))
-                        if n0_dom > n0_orig:
-                            for j in range(n0_orig + 1, n0_dom + 1):
-                                rho[j] = (
-                                    rho[j - 2]
-                                    - (2.0 * j / z) * rho[j - 1]
-                                    + 2.0 * gamma
-                                    + ((-1) ** (j + 1)) * 2.0 * gamma2
-                                )
-                        n0_used = n0_dom
-                        fallback_mode = "dominguez_pivoted_fallback"
-                        if L > n0_used:
-                            p2_size, cond2, _, tail_rho, _ = _solve_phase2_banded(
-                                L, z, n0_used, n_max, rho_max, rho, gamma, gamma2, compute_cond=compute_cond
-                            )
-                            rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
-                        else:
-                            p2_used = False
-                            p2_size, cond2, cond_est = (0, 1.0, 1.0)
+                    rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
+                    if not ok_dom:
+                        status = "degraded" if np.all(np.isfinite(tail_rho)) else "fallback_failed"
+                else:
+                    p2_used = False
+                    p2_size, cond2, cond_est = (0, 1.0, float("nan"))
+                    if not np.all(np.isfinite(rho[: L + 1])):
+                        status = "fallback_failed"
         else:
             rho[n0_used + 1 : n0_used + 1 + len(tail_rho)] = tail_rho
 
     rho_out = rho[: L + 1].copy()
     w_out = _omega_from_rho(L, z, rho_out, gamma, gamma2)
+    if status == "ok" and not (np.all(np.isfinite(rho_out)) and np.all(np.isfinite(w_out))):
+        status = "fallback_failed"
     t_p23 = time.perf_counter() - t2
 
     return w_out, rho_out, {
         "cutoff_mode": cutoff_mode,
+        "status": status,
+        "init_exceeded_tau": bool(init_exceeded_tau),
         "n0_used": int(n0_used),
         "phase1_steps": int(max(0, min(n0_used, L) - 1)),
         "phase2_used": bool(p2_used),

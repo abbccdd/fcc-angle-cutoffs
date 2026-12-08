@@ -18,9 +18,9 @@ This repository provides a reproducible Python implementation of:
 - `src/reference_highprec.py` — Independent high-precision BVP and split-interval quadrature references.
 - `src/run_r001_benchmark.py` — Reproduces `results/r001_sharpness.csv`, `results/r001_hybrid_grid.csv`, and `results/r001_quadrature_and_edges.csv`.
 - `src/run_r002_figure_data.py` — Reproduces `results/r002_*.csv` (propagator curves, small-$|z|$ sweep, end-to-end FCC convergence).
-- `src/run_r003_audit_checks.py` — Reproduces `results/r003_resonance_audit.csv` and `results/r003_ref_independence.csv`.
+- `src/run_r003_audit_checks.py` — Reproduces `results/r003_resonance_audit.csv`, `results/r003_ref_independence.csv`, and `results/r003_r10000_ref_convergence.csv`.
 - `src/plot_figs_1_2.py`, `src/plot_figs_3_4.py` — Regenerates all four manuscript figures in `paper/figures/`.
-- `tests/test_r001_comprehensive.py`, `tests/test_seed.py` — Full unit test suite (15 tests).
+- `tests/test_r001_comprehensive.py`, `tests/test_seed.py` — Full unit test suite (17 tests).
 - `results/` — Pre-computed raw CSV datasets supporting every table and figure in the manuscript.
 
 ## Requirements & Quick Reproduction
@@ -30,7 +30,7 @@ Tested with Python 3.11, NumPy, SciPy, mpmath, and Matplotlib:
 ```bash
 pip install -r requirements.txt
 
-# 1. Run full unit test suite (15 tests)
+# 1. Run full unit test suite (17 tests)
 python -m unittest discover -s tests -v
 
 # 2. Reproduce benchmark and audit datasets (optional; pre-computed CSVs are in results/)

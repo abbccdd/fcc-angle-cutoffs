@@ -162,9 +162,115 @@ def run_independent_ref_crosscheck(out_dir: Path) -> list[dict]:
     return rows
 
 
+def run_r10000_reference_check(out_dir: Path) -> list[dict]:
+    """Verify R=10000 high-precision BVP reference via precision+tail convergence (dps=85 vs dps=120, +2000 tail),
+    closed-form exponential integral verification, and direct 50-digit quadrature at eta=0.
+    """
+    from src.fcc_weights import idct_type1
+    from src.reference_highprec import exact_exponential_integral
+
+    R = 10000.0
+    L = 12504
+    rows: list[dict] = []
+
+    def _bvp_mp(L_val: int, z_val: complex, dps: int, extra_tail: int = 0):
+        with mp.workdps(dps):
+            zz = mp.mpc(z_val.real, z_val.imag)
+            ez2 = mp.exp(2 * zz)
+            rho0 = (ez2 - 1) / zz
+            g_even = (ez2 - 1) / zz
+            g_odd = (ez2 + 1) / zz
+            r_tail = mp.mpf("1.8")
+            m_tail = 2 * int(mp.ceil(mp.log(5 / (mp.mpf(10) ** (-(dps - 12)) * max(abs(zz), 1) * r_tail)) / mp.log(1 + r_tail))) + 10
+            n_end = max(int(mp.ceil(2.2 * abs(zz))) + 20, L_val + 30) + m_tail + extra_tail
+            a = [mp.mpc(0)] + [mp.mpc(-1) for _ in range(n_end - 1)]
+            b = [mp.mpc(2 * (k + 1)) / zz for k in range(1, n_end + 1)]
+            c = [mp.mpc(1) for _ in range(n_end - 1)] + [mp.mpc(0)]
+            d = [mp.mpc(0)] * n_end
+            x = [2 * (g_even if (k + 1) % 2 == 0 else g_odd) for k in range(1, n_end + 1)]
+            x[0] += rho0
+            for i in range(n_end - 1):
+                if abs(a[i + 1]) > abs(b[i]):
+                    b[i], a[i + 1] = a[i + 1], b[i]
+                    c[i], b[i + 1] = b[i + 1], c[i]
+                    d[i], c[i + 1] = c[i + 1], d[i]
+                    x[i], x[i + 1] = x[i + 1], x[i]
+                fac = a[i + 1] / b[i]
+                b[i + 1] -= fac * c[i]
+                c[i + 1] -= fac * d[i]
+                x[i + 1] -= fac * x[i]
+            sol = [mp.mpc(0)] * n_end
+            sol[n_end - 1] = x[n_end - 1] / b[n_end - 1]
+            sol[n_end - 2] = (x[n_end - 2] - c[n_end - 2] * sol[n_end - 1]) / b[n_end - 2]
+            for i in range(n_end - 3, -1, -1):
+                sol[i] = (x[i] - c[i] * sol[i + 1] - d[i] * sol[i + 2]) / b[i]
+            rhos = [rho0] + sol[: L_val + 1]
+            omegas = [rhos[0], rhos[1] / 2]
+            for k in range(2, L_val + 1):
+                gk = g_even if k % 2 == 0 else g_odd
+                omegas.append(gk - (mp.mpf(k) / zz) * rhos[k - 1])
+            return omegas, rhos, n_end
+
+    for sr in (0.0, 1e-5, 1e-3, 1.0):
+        sigma = sr * R
+        eta = math.sqrt(max(0.0, R * R - sigma * sigma))
+        z = complex(-sigma, eta)
+        w85, r85, n_end_85 = _bvp_mp(L, z, dps=85, extra_tail=0)
+        w120, r120, n_end_120 = _bvp_mp(L, z, dps=120, extra_tail=2000)
+        with mp.workdps(120):
+            diff_w = max(abs(w85[k] - w120[k]) for k in range(L + 1))
+            diff_r = max(abs(r85[k] - r120[k]) for k in range(L + 1))
+
+        # Independent closed-form exponential integral verification using the reference weights (L_q=64)
+        Lq = 64
+        w_q = np.array([complex(w85[k]) for k in range(Lq + 1)], dtype=complex)
+        nodal = idct_type1(w_q)
+        nodal[0] *= 0.5
+        nodal[-1] *= 0.5
+        nodes = 1.0 + np.cos(np.arange(Lq + 1, dtype=float) * math.pi / Lq)
+        val_fcc = complex(np.dot(nodal, np.exp(-0.5 * nodes)))
+        val_exact = exact_exponential_integral(-0.5, z, b=2.0, dps=90)
+        exp_int_err = abs(val_fcc - val_exact)
+
+        # Direct 50-digit quadrature spot-check at eta=0 (proper subinterval partitioning for cos(n*th))
+        direct_quad_err = float("nan")
+        if sr == 1.0:
+            with mp.workdps(50):
+                zz = mp.mpc(z.real, z.imag)
+                dq = mp.mpf(0)
+                for n in (0, 204, 1000):
+                    n_sub = max(16, (n + 2) // 2)
+                    pts = [mp.pi * k / n_sub for k in range(n_sub + 1)]
+                    wq = mp.quad(lambda th: mp.cos(n * th) * mp.sin(th) * mp.exp(zz * (1 + mp.cos(th))), pts)
+                    dq = max(dq, abs(w85[n] - wq))
+                direct_quad_err = float(dq)
+
+        rows.append({
+            "R": R,
+            "sigma_over_R": sr,
+            "L": L,
+            "n_end_85": n_end_85,
+            "n_end_120": n_end_120,
+            "max_diff_omega_85_vs_120": float(diff_w),
+            "max_diff_rho_85_vs_120": float(diff_r),
+            "closed_form_exp_integral_err": float(exp_int_err),
+            "direct_quad_eta0_err": direct_quad_err,
+        })
+        print(
+            f"[R10000Ref] sr={sr:7.1e}: n_end={n_end_85}->{n_end_120}, "
+            f"dw={float(diff_w):.2e}, dr={float(diff_r):.2e}, exp_err={exp_int_err:.2e}, dq={direct_quad_err:.2e}",
+            flush=True,
+        )
+
+    _write_csv(out_dir / "r003_r10000_ref_convergence.csv", rows)
+    return rows
+
+
 if __name__ == "__main__":
     out_dir = Path("results")
     r1 = run_resonance_audit(out_dir)
     print(f"Saved {len(r1)} rows to results/r003_resonance_audit.csv", flush=True)
     r2 = run_independent_ref_crosscheck(out_dir)
     print(f"Saved {len(r2)} rows to results/r003_ref_independence.csv", flush=True)
+    r3 = run_r10000_reference_check(out_dir)
+    print(f"Saved {len(r3)} rows to results/r003_r10000_ref_convergence.csv", flush=True)

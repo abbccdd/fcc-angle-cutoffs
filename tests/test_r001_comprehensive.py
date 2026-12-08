@@ -334,6 +334,67 @@ class NonhomogeneousAndHybridTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertLess(float(np.max(np.abs(w_dp - w_ref))), 1e-13)
 
+    def test_p0_small_z_odd_k_cancellation_fix(self):
+        # Verify division-free small-|z| evaluation eliminates O(u/|z|) cancellation for odd k (e.g. omega_3)
+        L = 12
+        for z in (0.0 + 0.0j, -1e-15 + 0.0j, -1e-12 + 0.0j, -1e-9 + 0.0j, -1e-6 + 0.0j, -1e-9 + 2e-9j, -0.5 + 0.3j):
+            w, rho, info = compute_weights_angle_hybrid(L, z, cutoff_mode="analytic")
+            self.assertEqual(info["cutoff_mode"], "small_z_chebyshev")
+            self.assertEqual(info["status"], "ok")
+            for k in (0, 1, 2, 3, 5, 11, 12):
+                wq = split_interval_moment_quad(k, z, kind="omega", dps=60)
+                rq = split_interval_moment_quad(k, z, kind="rho", dps=60)
+                self.assertLess(abs(w[k] - wq), 1e-14, f"omega_{k} failed at z={z}")
+                self.assertLess(abs(rho[k] - rq), 1e-14, f"rho_{k} failed at z={z}")
+
+    def test_p0_algorithm1_all_edge_execution_paths(self):
+        # 1. Skipped probe initializes phase2_cond_est to NaN and status to ok
+        w1, _, info1 = compute_weights_angle_hybrid(20, -10.0 + 0.0j, cutoff_mode="analytic")
+        self.assertTrue(info1["phase2_used"])
+        self.assertTrue(math.isnan(info1["phase2_cond_est"]))
+        self.assertEqual(info1["status"], "ok")
+        self.assertTrue(np.all(np.isfinite(w1)))
+
+        # 2. eta = 0 fallback path never divides by zero in weak-decay cone check
+        def fail_phase2_once(L_v, z_v, n0_v, n_max_v, *args, **kwargs):
+            msize = n_max_v - n0_v - 1
+            keep = min(msize, L_v - n0_v)
+            return msize, math.inf, math.inf, np.full(keep, np.nan + 0.0j, dtype=complex)
+
+        with patch.object(fcc_weights, "_solve_phase2_once", side_effect=fail_phase2_once):
+            w_eta0, _, info_eta0 = compute_weights_angle_hybrid(20, -10.0 + 0.0j, cutoff_mode="analytic")
+        self.assertEqual(info_eta0["phase2_fallback"], "pivoted_banded_fallback")
+        self.assertEqual(info_eta0["status"], "ok")
+        w_ref_eta0, _, _ = highprec_moments_bvp(20, -10.0 + 0.0j, dps=80)
+        self.assertLess(float(np.max(np.abs(w_eta0 - w_ref_eta0))), 1e-13)
+
+        # 3. Initial error exceeding online tolerance tau halts cleanly at n0_used = 1 with explicit flag
+        w_ti, _, info_ti = compute_weights_angle_hybrid(25, -5.0 + 20.0j, tau=1e-20, cutoff_mode="online_running")
+        self.assertTrue(info_ti["init_exceeded_tau"])
+        self.assertEqual(info_ti["n0_used"], 1)
+        self.assertEqual(info_ti["status"], "ok")
+        w_ref_ti, _, _ = highprec_moments_bvp(25, -5.0 + 20.0j, dps=80)
+        self.assertLess(float(np.max(np.abs(w_ti - w_ref_ti))), 1e-13)
+
+        # 4. n0_orig = 1 (no valid left-shift candidate) falls through cleanly to pivoted_banded_fallback
+        with patch.object(fcc_weights, "_solve_phase2_once", side_effect=fail_phase2_once):
+            w_n1, _, info_n1 = compute_weights_angle_hybrid(25, -5.0 + 20.0j, tau=1e-20, cutoff_mode="online_running")
+        self.assertEqual(info_n1["phase2_fallback"], "pivoted_banded_fallback")
+        self.assertEqual(info_n1["status"], "ok")
+        self.assertLess(float(np.max(np.abs(w_n1 - w_ref_ti))), 1e-13)
+
+        # 5. Final fallback failure reports explicit 'fallback_failed' status (never silently 'ok')
+        def fail_all_banded(*args, **kwargs):
+            msize = args[3] - args[2] - 1
+            keep = min(msize, args[0] - args[2])
+            return msize, math.inf, math.inf, np.full(keep, np.nan + 0.0j, dtype=complex), False
+
+        with patch.object(fcc_weights, "_solve_phase2_once", side_effect=fail_phase2_once), \
+             patch.object(fcc_weights, "_solve_phase2_banded", side_effect=fail_all_banded):
+            _, _, info_fail = compute_weights_angle_hybrid(20, -10.0 + 0.0j, cutoff_mode="analytic")
+        self.assertEqual(info_fail["phase2_fallback"], "dominguez_pivoted_fallback")
+        self.assertEqual(info_fail["status"], "fallback_failed")
+
 
 if __name__ == "__main__":
     unittest.main()
