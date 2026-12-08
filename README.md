@@ -2,7 +2,7 @@
 
 Companion code, high-precision reference routines, unit tests, and benchmark datasets for the manuscript:
 
-> **Ziheng Gong**, *Angle-dependent stability bounds and adaptive cutoffs for complex Filon–Clenshaw–Curtis moment recurrences*, School of Information Science and Engineering, Southeast University, Nanjing 211189, China (`gzh.veritas@gmail.com`).
+> **Ziheng Gong**, *Angle-dependent stability bounds and adaptive cutoffs for complex Filon–Clenshaw–Curtis moment recurrences*, School of Information Science and Engineering, Southeast University, Nanjing 211189, China (`213251567@seu.edu.cn`, ORCID: [0009-0002-4612-5311](https://orcid.org/0009-0002-4612-5311)).
 
 ## Overview
 
