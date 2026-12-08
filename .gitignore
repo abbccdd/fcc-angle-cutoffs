@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+.venv/
+
+# Internal research workflow & draft files (kept local, excluded from public code archive)
+AGENTS.md
+START_PROMPT.txt
+STATUS.md
+agents/
+handoff/
+logs/
+research/
+results/seed.csv
+results/seed_run.txt
+paper/OUTLINE.md
+paper/GPT_AUDIT_PROMPT.md
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.bbl
+paper/*.blg
+paper/*.synctex.gz
+paper/main.tex
+paper/main.pdf
+paper/references.bib
+paper/figures/
