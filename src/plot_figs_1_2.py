@@ -72,9 +72,9 @@ def make_fig1() -> None:
     ax1.axvline(6.5e-7, color="#bbbbbb", ls=":", lw=0.9)
     ax1.set_xlabel(r"Decay-to-magnitude ratio $\sigma / R$")
     ax1.set_ylabel(r"Forward recurrence cutoff $n_0(z)$")
-    ax1.set_title(r"(a) Continuous transition vs. Domínguez (4.9)", pad=7)
+    ax1.set_title(r"(a) Continuous transition vs. $n_0^{\mathrm{code}}$", pad=7)
     ax1.grid(True, which="major", ls=":", alpha=0.35)
-    ax1.annotate(r"Dashed: Domínguez $2\lceil\sqrt{R}\rceil+2$" + "\n" + r"(jumps to $R+1$ only at $\sigma=0$)",
+    ax1.annotate(r"Dashed: $n_0^{\mathrm{code}} = 2\lceil\sqrt{R}\rceil+2$" + "\n" + r"(jumps to $R+1$ only at $\sigma=0$)",
                  xy=(3e-4, 210), xytext=(8e-4, 15.5),
                  arrowprops=dict(arrowstyle="->", color=C_GRAY, lw=0.8),
                  fontsize=7.3, color="#333333")

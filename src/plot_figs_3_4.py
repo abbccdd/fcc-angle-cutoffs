@@ -70,7 +70,7 @@ def make_fig3() -> None:
         c_dom.append(float(r["dom_cond2_M"]))
         c_hyb.append(float(r["hyb_cond2_M"]))
         c_ana.append(float(r["ana_cond2_M"]))
-    ax2.semilogy(x, c_dom, "s--", color=C_GRAY, lw=1.6, ms=5, label=r"Domínguez (4.9)")
+    ax2.semilogy(x, c_dom, "s--", color=C_GRAY, lw=1.6, ms=5, label=r"Domínguez (reference code)")
     ax2.semilogy(x, c_ana, "^-", color=C_ORANGE, lw=1.7, ms=5, label=r"Analytic $n_0^{\mathrm{ana}}$")
     ax2.semilogy(x, c_hyb, "o:", color=C_GREEN, lw=1.5, ms=4.5, label=r"Online running $n_0^{\mathrm{run}}$")
     ax2.set_xticks(x)
